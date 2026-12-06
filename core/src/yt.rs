@@ -58,7 +58,9 @@ impl Music {
             }
         }
 
-        let player = self.rp.query().player(video_id).await?;
+        let q = self.rp.query();
+        let player = q.player(video_id).await?;
+        let user_agent = q.user_agent(player.client_type).into_owned();
         let expires = player.expires_in_seconds;
         let mut streams = player.audio_streams;
         if pref == AudioPref::M4a && streams.iter().any(|s| s.format == AudioFormat::M4a) {
@@ -77,6 +79,7 @@ impl Music {
             size: best.size,
             loudness_db: best.loudness_db,
             expires_in_secs: expires,
+            user_agent,
         };
         let ttl = Duration::from_secs(u64::from(expires).saturating_sub(120));
         self.cache.lock().unwrap().insert(key, (stream.clone(), Instant::now() + ttl));

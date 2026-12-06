@@ -47,6 +47,8 @@ pub struct StreamDto {
     /// Gain 0-1 de normalisation de volume (à passer à `player.volume`).
     pub gain: f32,
     pub expires_in_secs: u32,
+    /// À envoyer en header User-Agent avec l'URL, sinon YouTube répond 403.
+    pub user_agent: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -125,7 +127,7 @@ impl NeoCore {
         let pref = if prefer_m4a { AudioPref::M4a } else { AudioPref::Best };
         let s = self.music.stream(&id, pref).await?;
         let gain = s.loudness_db.map_or(1.0, |db| 10f32.powf(-db / 20.0)).min(1.0);
-        Ok(StreamDto { url: s.url, mime: s.mime, bitrate: s.bitrate, size: s.size, gain, expires_in_secs: s.expires_in_secs })
+        Ok(StreamDto { url: s.url, mime: s.mime, bitrate: s.bitrate, size: s.size, gain, expires_in_secs: s.expires_in_secs, user_agent: s.user_agent })
     }
 
     /// Télécharge pour l'écoute offline, puis l'ajoute à la bibliothèque.

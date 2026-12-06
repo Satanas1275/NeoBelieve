@@ -49,6 +49,8 @@ pub struct Stream {
     /// Pour normaliser le volume : gain = 10^(-loudness_db/20)
     pub loudness_db: Option<f32>,
     pub expires_in_secs: u32,
+    /// User-Agent du client YouTube qui a généré l'URL : OBLIGATOIRE pour la télécharger (sinon 403).
+    pub user_agent: String,
 }
 
 impl Stream {

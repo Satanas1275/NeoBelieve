@@ -88,7 +88,14 @@ class PlaybackService : MediaSessionService() {
         val id = spec.uri.schemeSpecificPart
         core.localPath(id)?.let { return spec.withUri(Uri.fromFile(File(it))) }
         val stream = runBlocking { core.stream(id, false) }
-        return spec.withUri(Uri.parse(stream.url))
+        // YouTube refuse (403) si le User-Agent n'est pas celui du client qui a produit l'URL
+        return spec.withUri(Uri.parse(stream.url)).withAdditionalHeaders(
+            mapOf(
+                "User-Agent" to stream.userAgent,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/",
+            )
+        )
     }
 
     /** File auto façon YT Music : quand il reste peu de titres, on ajoute la radio du dernier. */

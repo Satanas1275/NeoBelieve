@@ -4,17 +4,31 @@ use tokio::io::AsyncWriteExt;
 
 use crate::{error::{Error, Result}, model::Stream};
 
-/// Taille des morceaux : YouTube bride les téléchargements d'un seul bloc.
-const CHUNK: u64 = 1 << 20;
+/// Morceaux de ~9 Mo comme le downloader officiel de RustyPipe (évite le bridage).
+const CHUNK: u64 = 9_000_000;
 
 pub fn http_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36")
-        .build()?)
+    // pas d'UA par défaut : chaque requête met celui du client YouTube de l'URL
+    Ok(reqwest::Client::builder().build()?)
 }
 
-async fn get_range(c: &reqwest::Client, url: &str, from: u64, to: u64) -> Result<Vec<u8>> {
-    let r = c.get(url).header("Range", format!("bytes={from}-{to}")).send().await?;
+/// Les URLs googlevideo acceptent `&range=a-b` (robuste) ; sinon header Range classique.
+async fn get_range(c: &reqwest::Client, s: &Stream, from: u64, to: u64) -> Result<Vec<u8>> {
+    let mut url = reqwest::Url::parse(&s.url).map_err(|e| Error::Net(e.to_string()))?;
+    let gvideo = url.host_str().map_or(false, |h| h.ends_with(".googlevideo.com"))
+        && url.path().ends_with("/videoplayback");
+    let mut req;
+    if gvideo {
+        url.query_pairs_mut().append_pair("range", &format!("{from}-{to}"));
+        req = c.get(url);
+    } else {
+        req = c.get(url).header("Range", format!("bytes={from}-{to}"));
+    }
+    req = req
+        .header("User-Agent", &s.user_agent)
+        .header("Origin", "https://www.youtube.com")
+        .header("Referer", "https://www.youtube.com/");
+    let r = req.send().await?;
     if !r.status().is_success() {
         return Err(Error::Net(format!("HTTP {}", r.status())));
     }
@@ -34,7 +48,7 @@ pub async fn download_to(
     let mut pos = 0u64;
     while pos < s.size {
         let end = (pos + CHUNK - 1).min(s.size - 1);
-        let data = get_range(c, &s.url, pos, end).await?;
+        let data = get_range(c, s, pos, end).await?;
         f.write_all(&data).await?;
         pos = end + 1;
         on_progress(pos, s.size);
@@ -51,7 +65,7 @@ pub async fn fetch_all(c: &reqwest::Client, s: &Stream) -> Result<Vec<u8>> {
     let mut pos = 0u64;
     while pos < s.size {
         let end = (pos + CHUNK - 1).min(s.size - 1);
-        out.extend(get_range(c, &s.url, pos, end).await?);
+        out.extend(get_range(c, s, pos, end).await?);
         pos = end + 1;
     }
     Ok(out)
