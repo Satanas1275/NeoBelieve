@@ -2,8 +2,10 @@ package com.rocknite.neobelieve
 
 import android.app.Application
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.util.UnstableApi
 import uniffi.neobelieve_ffi.NeoCore
 import uniffi.neobelieve_ffi.TrackDto
 
@@ -19,6 +21,7 @@ class NeoApp : Application() {
 }
 
 /** L'URI `neo:<id>` est résolue en vraie URL au moment de la lecture (voir PlaybackService). */
+@OptIn(UnstableApi::class)
 fun TrackDto.toMediaItem(): MediaItem =
     MediaItem.Builder()
         .setMediaId(id)
@@ -34,6 +37,7 @@ fun TrackDto.toMediaItem(): MediaItem =
         )
         .build()
 
+@OptIn(UnstableApi::class)
 fun MediaItem.toTrackDto(): TrackDto =
     TrackDto(
         id = mediaId,

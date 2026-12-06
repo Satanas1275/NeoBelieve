@@ -21,3 +21,4 @@ uniffi = { version = "0.33", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 thiserror = "2"
 reqwest = { version = "0.12", default-features = false }
+rquickjs = { version = "0.9", features = ["bindgen"] }

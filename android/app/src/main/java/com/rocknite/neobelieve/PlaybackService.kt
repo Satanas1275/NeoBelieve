@@ -1,10 +1,12 @@
 package com.rocknite.neobelieve
 
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -37,6 +39,7 @@ class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var refilling = false
 
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         val core = (application as NeoApp).core
@@ -83,6 +86,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** neo:<id> -> fichier offline s'il existe, sinon URL de flux fraîche. */
+    @OptIn(UnstableApi::class)
     private fun resolve(core: NeoCore, spec: DataSpec): DataSpec {
         if (spec.uri.scheme != "neo") return spec
         val id = spec.uri.schemeSpecificPart
