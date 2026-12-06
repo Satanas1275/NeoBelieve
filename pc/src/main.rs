@@ -383,6 +383,10 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    // logs via RUST_LOG, ex. RUST_LOG=neobelieve_core=debug,rustypipe=debug
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
     eframe::run_native(
         "NeoBelieve",
         eframe::NativeOptions {

@@ -30,7 +30,10 @@ async fn get_range(c: &reqwest::Client, s: &Stream, from: u64, to: u64) -> Resul
         .header("Referer", "https://www.youtube.com/");
     let r = req.send().await?;
     if !r.status().is_success() {
-        return Err(Error::Net(format!("HTTP {}", r.status())));
+        let host = r.url().host_str().unwrap_or("?").to_owned();
+        let ua: String = s.user_agent.chars().take(40).collect();
+        eprintln!("[neobelieve] HTTP {} sur {host} (range {from}-{to}, UA \"{ua}…\")", r.status());
+        return Err(Error::Net(format!("HTTP {} sur {host} (UA {ua}…)", r.status())));
     }
     Ok(r.bytes().await?.to_vec())
 }
