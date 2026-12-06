@@ -43,7 +43,10 @@ Pré-requis : Android Studio (SDK + NDK), `rustup target add aarch64-linux-andro
 ## Comment ça marche
 
 Il n'y a pas d'API officielle YT Music : le cœur utilise l'API interne (InnerTube) via la crate
-[`rustypipe`](https://crates.io/crates/rustypipe), qui gère aussi le déchiffrement des signatures.
+[`rustypipe`](https://crates.io/crates/rustypipe) pour la recherche, les radios et les paroles, et
+interroge directement le client **VisionOS** pour les flux audio. Ses URLs sont en clair : aucune
+déobfuscation JavaScript ni PO token n'est nécessaire (les clients Android/iOS renvoient désormais
+des signatures chiffrées ou des flux limités à 1 Mo).
 Sur Android, les titres de la file sont des `MediaItem` d'URI `neo:<id>` ; ExoPlayer demande au cœur
 Rust l'URL fraîche (ou le fichier offline) au moment de la lecture, donc les URLs expirées ne posent pas problème.
 

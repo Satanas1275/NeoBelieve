@@ -8,21 +8,32 @@ use std::{
 use rustypipe::{
     client::{ClientType, RustyPipe},
     model::AudioFormat,
-    param::StreamFilter,
 };
-use rustypipe_downloader::Downloader;
 
 use crate::{
     error::{Error, Result},
     model::{AudioPref, Stream, Track},
 };
 
+/// Clients de secours dont les URLs sont *censées* être en clair. En pratique Android
+/// renvoie maintenant un `signatureCipher` (déobfuscateur HS) et iOS limite le
+/// téléchargement à 1 Mo sans PO token ; ils ne servent que si VisionOS échoue.
+const PLAIN_CLIENTS: [ClientType; 2] = [ClientType::Android, ClientType::Ios];
+
+/// Client VisionOS : flux audio en clair, URL complète, ni `signatureCipher` ni `pot`.
+/// C'est le client « sans JS » de yt-dlp, et le seul qui télécharge les pistes
+/// entières sans PO token.
+const VISIONOS_CLIENT: &str = "VISIONOS";
+const VISIONOS_VERSION: &str = "1.02";
+const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+/// Clé publique de l'API InnerTube (la même que le player web / yt-dlp).
+const INNERTUBE_KEY: &str = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
+
 /// Client YouTube Music sans clé API (API interne InnerTube via RustyPipe).
 pub struct Music {
     rp: RustyPipe,
     cache: Mutex<HashMap<(String, AudioPref), (Stream, Instant)>>,
     http: reqwest::Client,
-    dl: Downloader,
 }
 
 impl Music {
@@ -37,12 +48,7 @@ impl Music {
             None => b.no_storage(),
         };
         let rp = b.build()?;
-        // téléchargeur officiel de RustyPipe : bon client, bon User-Agent, chunking, retries
-        let dl = Downloader::builder()
-            .rustypipe(&rp)
-            .stream_filter(StreamFilter::new().no_video().audio_formats(vec![AudioFormat::M4a]))
-            .build();
-        Ok(Self { rp, cache: Mutex::new(HashMap::new()), http: crate::download::http_client()?, dl })
+        Ok(Self { rp, cache: Mutex::new(HashMap::new()), http: crate::download::http_client()? })
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Track>> {
@@ -67,9 +73,10 @@ impl Music {
 
     /// Télécharge l'audio (m4a) d'un titre dans `dest`. Ne fait rien si le fichier existe déjà.
     ///
-    /// 1. `yt-dlp` s'il est installé (le plus à jour face aux changements de YouTube ;
-    ///    binaire personnalisable via `NEOBELIEVE_YTDLP`),
-    /// 2. sinon / en cas d'échec, le downloader de RustyPipe.
+    /// Utilise l'URL de flux vérifiée par [`Music::stream`] puis un téléchargement par
+    /// morceaux. On n'utilise pas `rustypipe-downloader` : il refait sa propre requête
+    /// player et retombe sur le déobfuscateur JS, qui casse dès que YouTube change son
+    /// player.
     pub async fn download_audio(&self, video_id: &str, dest: &Path) -> Result<()> {
         if dest.exists() {
             return Ok(());
@@ -77,17 +84,11 @@ impl Music {
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
         }
-
-        let ytdlp_err = match ytdlp_download(video_id, dest).await {
-            Ok(()) => return Ok(()),
-            Err(e) => e,
-        };
-        tracing::warn!("yt-dlp : {ytdlp_err} ; repli sur RustyPipe");
-
-        match self.dl.id(video_id).to_file(dest).download().await {
-            Ok(_) => Ok(()),
-            Err(e) => Err(Error::Net(format!("yt-dlp : {ytdlp_err} | rustypipe : {e}"))),
+        let s = self.stream(video_id, AudioPref::M4a).await?;
+        if s.size < 2 {
+            return Err(Error::Yt("flux en direct : téléchargement impossible".into()));
         }
+        crate::download::download_to(&self.http, &s, dest, |_, _| {}).await
     }
 
     /// URL audio directe, vérifiée (requête de 2 octets) et mise en cache jusqu'à expiration.
@@ -100,14 +101,37 @@ impl Music {
             }
         }
 
-        let mut last: Option<Error> = None;
-        let order: Vec<ClientType> = self.rp.query().player_client_order().to_vec();
+        // VisionOS d'abord : c'est le seul client qui sert le fichier entier sans PO token.
+        let mut last = match self.visionos_stream(video_id, pref).await {
+            Ok(s) => match crate::download::get_range(&self.http, &s, 0, 1).await {
+                Ok(_) => {
+                    let ttl = Duration::from_secs(u64::from(s.expires_in_secs).saturating_sub(120));
+                    self.cache.lock().unwrap().insert(key, (s.clone(), Instant::now() + ttl));
+                    return Ok(s);
+                }
+                Err(e) => {
+                    tracing::warn!("flux VisionOS refusé ({e}), clients de secours");
+                    e
+                }
+            },
+            Err(e) => {
+                tracing::warn!("VisionOS : {e}");
+                e
+            }
+        };
+        // Secours : Android/iOS puis l'ordre par défaut de RustyPipe.
+        let mut order = PLAIN_CLIENTS.to_vec();
+        for ct in self.rp.query().player_client_order() {
+            if !order.contains(ct) {
+                order.push(*ct);
+            }
+        }
         for ct in order {
             let stream = match self.stream_from(video_id, pref, ct).await {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::warn!("client {ct:?} : {e}");
-                    last = Some(e);
+                    last = e;
                     continue;
                 }
             };
@@ -119,11 +143,141 @@ impl Music {
                 }
                 Err(e) => {
                     tracing::warn!("flux {ct:?} refusé ({e}), client suivant");
-                    last = Some(e);
+                    last = e;
                 }
             }
         }
-        Err(last.unwrap_or_else(|| Error::Yt("aucun client YouTube disponible".into())))
+        Err(last)
+    }
+
+    /// Interroge le client VisionOS et renvoie l'URL audio à télécharger.
+    async fn visionos_stream(&self, video_id: &str, pref: AudioPref) -> Result<Stream> {
+        let visitor_data = self.rp.query().get_visitor_data(false).await.unwrap_or_default();
+        let body = serde_json::json!({
+            "context": {"client": {
+                "clientName": VISIONOS_CLIENT,
+                "clientVersion": VISIONOS_VERSION,
+                "deviceMake": "Apple",
+                "deviceModel": "RealityDevice17,1",
+                "userAgent": VISIONOS_UA,
+                "osName": "visionOS",
+                "osVersion": "26.5.23O471",
+                "hl": "en",
+                "gl": "US",
+                "visitorData": visitor_data,
+            }},
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        let text = self
+            .http
+            .post(format!(
+                "https://www.youtube.com/youtubei/v1/player?key={INNERTUBE_KEY}&prettyPrint=false"
+            ))
+            .header("Content-Type", "application/json")
+            .header("User-Agent", VISIONOS_UA)
+            .header("X-YouTube-Client-Name", "101")
+            .header("X-YouTube-Client-Version", VISIONOS_VERSION)
+            .header("Origin", "https://www.youtube.com")
+            .body(serde_json::to_string(&body)?)
+            .send()
+            .await?
+            .text()
+            .await?;
+        let j: serde_json::Value = serde_json::from_str(&text)?;
+
+        let status = j["playabilityStatus"]["status"].as_str().unwrap_or("");
+        if status != "OK" {
+            let reason = j["playabilityStatus"]["reason"].as_str().unwrap_or(status);
+            return Err(Error::Yt(format!("VisionOS : {reason}")));
+        }
+
+        // Formats audio avec URL directe (pas de signatureCipher).
+        let formats: Vec<(String, String, u32, Option<u64>)> = j["streamingData"]["adaptiveFormats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                let mime = f["mimeType"].as_str()?;
+                if !mime.starts_with("audio/") {
+                    return None;
+                }
+                let url = f["url"].as_str()?;
+                let size = f["contentLength"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+                    .or_else(|| f["contentLength"].as_u64());
+                let bitrate = f["bitrate"].as_u64().unwrap_or(0) as u32;
+                Some((url.to_owned(), mime.to_owned(), bitrate, size))
+            })
+            .collect();
+
+        let m4a = pref == AudioPref::M4a && formats.iter().any(|f| f.1.starts_with("audio/mp4"));
+        let best = formats
+            .iter()
+            .filter(|f| !m4a || f.1.starts_with("audio/mp4"))
+            .max_by_key(|f| f.2)
+            .ok_or_else(|| Error::Yt("aucun flux audio disponible".into()))?;
+
+        // Certaines vidéos n'ont pas de `contentLength` : on récupère la taille via `clen`
+        // ou une requête de 1 octet (l'en-tête `Content-Range` donne le total).
+        let mut size = best.3.unwrap_or(0);
+        if size < 2 {
+            // Direct : taille inconnue (`Content-Range: .../*`), la lecture reste possible.
+            size = self.audio_size(&best.0).await.unwrap_or(0);
+        }
+
+        // `expire` (epoch) est dans l'URL : on garde une marge de sécurité.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let expires_in_secs = reqwest::Url::parse(&best.0)
+            .ok()
+            .and_then(|u| {
+                u.query_pairs()
+                    .find(|(k, _)| k == "expire")
+                    .and_then(|(_, v)| v.parse::<i64>().ok())
+            })
+            .map(|exp| (exp - now).clamp(60, 6 * 3600) as u32)
+            .unwrap_or(3600);
+
+        Ok(Stream {
+            is_m4a: best.1.starts_with("audio/mp4"),
+            url: best.0.clone(),
+            mime: best.1.clone(),
+            bitrate: best.2,
+            size,
+            loudness_db: j["playerConfig"]["audioConfig"]["loudnessDb"]
+                .as_f64()
+                .map(|v| v as f32),
+            expires_in_secs,
+            user_agent: VISIONOS_UA.to_owned(),
+        })
+    }
+
+    /// Taille d'un flux : paramètre `clen` de l'URL, sinon `Content-Range` d'une requête 1 octet.
+    async fn audio_size(&self, url: &str) -> Option<u64> {
+        if let Ok(u) = reqwest::Url::parse(url) {
+            if let Some((_, v)) = u.query_pairs().find(|(k, _)| k == "clen") {
+                if let Ok(n) = v.parse::<u64>() {
+                    if n > 1 {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+        let r = self
+            .http
+            .get(url)
+            .header("User-Agent", VISIONOS_UA)
+            .header("Range", "bytes=0-0")
+            .send()
+            .await
+            .ok()?;
+        let range = r.headers().get("content-range")?.to_str().ok()?;
+        range.rsplit('/').next()?.parse::<u64>().ok().filter(|n| *n > 1)
     }
 
     async fn stream_from(&self, video_id: &str, pref: AudioPref, ct: ClientType) -> Result<Stream> {
@@ -150,29 +304,4 @@ impl Music {
             user_agent,
         })
     }
-}
-
-/// Télécharge l'audio m4a avec yt-dlp (écrit dans un fichier temporaire puis renomme).
-async fn ytdlp_download(video_id: &str, dest: &Path) -> Result<()> {
-    let bin = std::env::var("NEOBELIEVE_YTDLP").unwrap_or_else(|_| "yt-dlp".into());
-    let tmp = dest.with_extension("dl");
-    let _ = std::fs::remove_file(&tmp);
-
-    let out = tokio::process::Command::new(&bin)
-        .args(["-f", "ba[ext=m4a]/ba[acodec^=mp4a]", "--no-playlist", "--no-warnings", "--no-part", "-q", "-o"])
-        .arg(&tmp)
-        .arg(format!("https://music.youtube.com/watch?v={video_id}"))
-        .output()
-        .await
-        .map_err(|e| Error::Other(format!("{bin} introuvable ou impossible à lancer ({e})")))?;
-
-    if !out.status.success() || !tmp.exists() {
-        let _ = std::fs::remove_file(&tmp);
-        let err = String::from_utf8_lossy(&out.stderr);
-        let last: Vec<&str> = err.lines().rev().take(3).collect();
-        let msg = last.into_iter().rev().collect::<Vec<_>>().join(" / ");
-        return Err(Error::Other(format!("{bin} a échoué : {msg}")));
-    }
-    std::fs::rename(&tmp, dest)?;
-    Ok(())
 }
