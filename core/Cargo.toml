@@ -7,7 +7,7 @@ description = "Coeur partagé de NeoBelieve : YT Music sans clé API, file de le
 [dependencies]
 rustypipe = { version = "0.11", default-features = false, features = ["rustls-tls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
-tokio = { version = "1", features = ["fs", "io-util", "time", "rt", "sync", "macros"] }
+tokio = { version = "1", features = ["fs", "io-util", "time", "rt", "sync", "macros", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

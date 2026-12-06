@@ -65,8 +65,11 @@ impl Music {
         }
     }
 
-    /// Télécharge l'audio (m4a) d'un titre dans `dest` avec le downloader officiel de RustyPipe.
-    /// Ne fait rien si le fichier existe déjà.
+    /// Télécharge l'audio (m4a) d'un titre dans `dest`. Ne fait rien si le fichier existe déjà.
+    ///
+    /// 1. `yt-dlp` s'il est installé (le plus à jour face aux changements de YouTube ;
+    ///    binaire personnalisable via `NEOBELIEVE_YTDLP`),
+    /// 2. sinon / en cas d'échec, le downloader de RustyPipe.
     pub async fn download_audio(&self, video_id: &str, dest: &Path) -> Result<()> {
         if dest.exists() {
             return Ok(());
@@ -74,13 +77,17 @@ impl Music {
         if let Some(p) = dest.parent() {
             std::fs::create_dir_all(p)?;
         }
-        self.dl
-            .id(video_id)
-            .to_file(dest)
-            .download()
-            .await
-            .map_err(|e| Error::Net(e.to_string()))?;
-        Ok(())
+
+        let ytdlp_err = match ytdlp_download(video_id, dest).await {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        tracing::warn!("yt-dlp : {ytdlp_err} ; repli sur RustyPipe");
+
+        match self.dl.id(video_id).to_file(dest).download().await {
+            Ok(_) => Ok(()),
+            Err(e) => Err(Error::Net(format!("yt-dlp : {ytdlp_err} | rustypipe : {e}"))),
+        }
     }
 
     /// URL audio directe, vérifiée (requête de 2 octets) et mise en cache jusqu'à expiration.
@@ -143,4 +150,29 @@ impl Music {
             user_agent,
         })
     }
+}
+
+/// Télécharge l'audio m4a avec yt-dlp (écrit dans un fichier temporaire puis renomme).
+async fn ytdlp_download(video_id: &str, dest: &Path) -> Result<()> {
+    let bin = std::env::var("NEOBELIEVE_YTDLP").unwrap_or_else(|_| "yt-dlp".into());
+    let tmp = dest.with_extension("dl");
+    let _ = std::fs::remove_file(&tmp);
+
+    let out = tokio::process::Command::new(&bin)
+        .args(["-f", "ba[ext=m4a]/ba[acodec^=mp4a]", "--no-playlist", "--no-warnings", "--no-part", "-q", "-o"])
+        .arg(&tmp)
+        .arg(format!("https://music.youtube.com/watch?v={video_id}"))
+        .output()
+        .await
+        .map_err(|e| Error::Other(format!("{bin} introuvable ou impossible à lancer ({e})")))?;
+
+    if !out.status.success() || !tmp.exists() {
+        let _ = std::fs::remove_file(&tmp);
+        let err = String::from_utf8_lossy(&out.stderr);
+        let last: Vec<&str> = err.lines().rev().take(3).collect();
+        let msg = last.into_iter().rev().collect::<Vec<_>>().join(" / ");
+        return Err(Error::Other(format!("{bin} a échoué : {msg}")));
+    }
+    std::fs::rename(&tmp, dest)?;
+    Ok(())
 }
