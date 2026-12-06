@@ -7,7 +7,7 @@ use std::{
 };
 
 use eframe::egui::{self, Color32, RichText, Theme, ThemePreference};
-use neobelieve_core::{download, AudioPref, Library, Music, Queue, Track};
+use neobelieve_core::{download, Library, Music, Queue, Track};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 
 const TEAL_LIGHT: Color32 = Color32::from_rgb(0x1C, 0x7C, 0x7B);
@@ -29,7 +29,6 @@ enum Tab { Search, Library, Queue }
 struct App {
     rt: Arc<tokio::runtime::Runtime>,
     music: Arc<Music>,
-    http: reqwest::Client,
     tx: mpsc::Sender<Ev>,
     rx: mpsc::Receiver<Ev>,
     data_dir: PathBuf,
@@ -77,7 +76,6 @@ impl App {
         Self {
             rt,
             music,
-            http: download::http_client().expect("client http"),
             tx,
             rx,
             lib: Arc::new(Mutex::new(Library::load(data_dir.join("library.json")).unwrap_or_default())),
@@ -123,14 +121,16 @@ impl App {
 
         let gen = self.gen;
         let local = self.track_path(&track.id);
-        let (m, http, tx, ctx2) = (self.music.clone(), self.http.clone(), self.tx.clone(), ctx.clone());
+        let cached = self.data_dir.join("cache").join(format!("{}.m4a", track.id));
+        let (m, tx, ctx2) = (self.music.clone(), self.tx.clone(), ctx.clone());
         self.rt.spawn(async move {
             let res: neobelieve_core::Result<(Vec<u8>, Option<f32>)> = async {
                 if let Ok(b) = tokio::fs::read(&local).await {
-                    return Ok((b, None));
+                    return Ok((b, None)); // titre téléchargé
                 }
-                let s = m.stream(&track.id, AudioPref::M4a).await?;
-                Ok((download::fetch_all(&http, &s).await?, s.loudness_db))
+                download::prune_cache(cached.parent().unwrap(), 500_000_000);
+                m.download_audio(&track.id, &cached).await?;
+                Ok((tokio::fs::read(&cached).await?, None))
             }
             .await;
             let ev = match res {
@@ -172,11 +172,10 @@ impl App {
     fn download(&mut self, t: Track, ctx: &egui::Context) {
         self.status = format!("Téléchargement : {}", t.title);
         let dest = self.track_path(&t.id);
-        let (m, http, tx, ctx) = (self.music.clone(), self.http.clone(), self.tx.clone(), ctx.clone());
+        let (m, tx, ctx) = (self.music.clone(), self.tx.clone(), ctx.clone());
         self.rt.spawn(async move {
             let res: neobelieve_core::Result<()> = async {
-                let s = m.stream(&t.id, AudioPref::M4a).await?;
-                download::download_to(&http, &s, &dest, |_, _| {}).await
+                m.download_audio(&t.id, &dest).await
             }
             .await;
             let _ = tx.send(match res { Ok(()) => Ev::Downloaded(t), Err(e) => Ev::Error(e.to_string()) });

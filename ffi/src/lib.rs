@@ -61,7 +61,6 @@ pub struct LibrarySummary {
 #[derive(uniffi::Object)]
 pub struct NeoCore {
     music: Music,
-    http: reqwest::Client,
     lib: Mutex<Library>,
     data_dir: PathBuf,
 }
@@ -73,9 +72,8 @@ impl NeoCore {
     pub fn new(data_dir: String) -> Result<Arc<Self>, NeoError> {
         let data_dir = PathBuf::from(data_dir);
         let music = Music::new(Some(data_dir.join("rustypipe")))?;
-        let http = download::http_client()?;
         let lib = Library::load(data_dir.join("library.json"))?;
-        Ok(Arc::new(Self { music, http, lib: Mutex::new(lib), data_dir }))
+        Ok(Arc::new(Self { music, lib: Mutex::new(lib), data_dir }))
     }
 
     pub fn library(&self) -> LibrarySummary {
@@ -132,12 +130,24 @@ impl NeoCore {
 
     /// Télécharge pour l'écoute offline, puis l'ajoute à la bibliothèque.
     pub async fn download(&self, t: TrackDto) -> Result<String, NeoError> {
-        let s = self.music.stream(&t.id, AudioPref::M4a).await?;
         let dest = self.track_path(&t.id);
-        download::download_to(&self.http, &s, &dest, |_, _| {}).await?;
+        self.music.download_audio(&t.id, &dest).await?;
         let mut l = self.lib.lock().unwrap();
         l.add_download(t.into());
         l.save()?;
+        Ok(dest.to_string_lossy().into_owned())
+    }
+
+    /// Télécharge le titre dans le cache (si besoin) et renvoie le chemin du fichier à lire.
+    /// Plus fiable que l'URL directe : YouTube refuse souvent (403) les requêtes d'ExoPlayer.
+    pub async fn ensure_local(&self, id: String) -> Result<String, NeoError> {
+        if let Some(p) = self.local_path(id.clone()) {
+            return Ok(p);
+        }
+        let dir = self.data_dir.join("cache");
+        download::prune_cache(&dir, 500_000_000);
+        let dest = dir.join(format!("{id}.m4a"));
+        self.music.download_audio(&id, &dest).await?;
         Ok(dest.to_string_lossy().into_owned())
     }
 }

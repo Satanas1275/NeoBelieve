@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -8,7 +8,9 @@ use std::{
 use rustypipe::{
     client::{ClientType, RustyPipe},
     model::AudioFormat,
+    param::StreamFilter,
 };
+use rustypipe_downloader::Downloader;
 
 use crate::{
     error::{Error, Result},
@@ -20,6 +22,7 @@ pub struct Music {
     rp: RustyPipe,
     cache: Mutex<HashMap<(String, AudioPref), (Stream, Instant)>>,
     http: reqwest::Client,
+    dl: Downloader,
 }
 
 impl Music {
@@ -33,7 +36,13 @@ impl Music {
             }
             None => b.no_storage(),
         };
-        Ok(Self { rp: b.build()?, cache: Mutex::new(HashMap::new()), http: crate::download::http_client()? })
+        let rp = b.build()?;
+        // téléchargeur officiel de RustyPipe : bon client, bon User-Agent, chunking, retries
+        let dl = Downloader::builder()
+            .rustypipe(&rp)
+            .stream_filter(StreamFilter::new().no_video().audio_formats(vec![AudioFormat::M4a]))
+            .build();
+        Ok(Self { rp, cache: Mutex::new(HashMap::new()), http: crate::download::http_client()?, dl })
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Track>> {
@@ -54,6 +63,24 @@ impl Music {
             Some(id) => Ok(Some(q.music_lyrics(id).await?.body)),
             None => Ok(None),
         }
+    }
+
+    /// Télécharge l'audio (m4a) d'un titre dans `dest` avec le downloader officiel de RustyPipe.
+    /// Ne fait rien si le fichier existe déjà.
+    pub async fn download_audio(&self, video_id: &str, dest: &Path) -> Result<()> {
+        if dest.exists() {
+            return Ok(());
+        }
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        self.dl
+            .id(video_id)
+            .to_file(dest)
+            .download()
+            .await
+            .map_err(|e| Error::Net(e.to_string()))?;
+        Ok(())
     }
 
     /// URL audio directe, vérifiée (requête de 2 octets) et mise en cache jusqu'à expiration.

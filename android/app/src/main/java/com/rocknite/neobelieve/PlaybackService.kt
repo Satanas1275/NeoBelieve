@@ -91,6 +91,10 @@ class PlaybackService : MediaSessionService() {
         if (spec.uri.scheme != "neo") return spec
         val id = spec.uri.schemeSpecificPart
         core.localPath(id)?.let { return spec.withUri(Uri.fromFile(File(it))) }
+        // téléchargement en cache via le downloader officiel, puis lecture du fichier (évite les 403)
+        runCatching { runBlocking { core.ensureLocal(id) } }.getOrNull()?.let {
+            return spec.withUri(Uri.fromFile(File(it)))
+        }
         val stream = runBlocking { core.stream(id, false) }
         // YouTube refuse (403) si le User-Agent n'est pas celui du client qui a produit l'URL
         return spec.withUri(Uri.parse(stream.url)).withAdditionalHeaders(

@@ -73,3 +73,21 @@ pub async fn fetch_all(c: &reqwest::Client, s: &Stream) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
+
+/// Vide les plus anciens fichiers du cache audio au-delà de `max_bytes`.
+pub fn prune_cache(dir: &Path, max_bytes: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().ok(), m.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort_by_key(|f| f.0);
+    for (_, len, path) in files {
+        if total <= max_bytes { break; }
+        if std::fs::remove_file(&path).is_ok() { total -= len; }
+    }
+}
