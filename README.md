@@ -1,69 +1,60 @@
-# 🎧 NeoBelieve
+# NeoBelieve
 
-Appli de musique en streaming **gratuite et sans pub**. Compte `rocknite-studio`,
-remote control et partage arrivent dans une phase ultérieure — cette branche `main`
-se concentre sur un **client Android v1 fonctionnel**.
-
-> L'ancien prototype web (Flask + yt-dlp) est archivé sur la branche `legacy-web-prototype`.
-
-## 🖥️ Plateformes
-
-- 📱 **Android** — en cours (ce repo)
-- 💻 **PC (Rust)** — prévu plus tard
-- ☁️ **Backend / comptes rocknite-studio / remote** — prévu plus tard
-
-## ✨ Scope du v1 Android
-
-- 🔎 Recherche de titres (via [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor),
-  moteur d'extraction YouTube Music sans clé API — même base que ReVanced/InnerTune/ViMusic)
-- ▶️ Lecture en streaming via Media3/ExoPlayer, avec notification + lockscreen (MediaSession)
-- 🌀 File d'attente : soit une vraie playlist, soit une **radio auto** (on lance un titre seul,
-  la suite se peuple automatiquement avec les morceaux liés — comme sur YouTube Music)
-- 📥 Téléchargement offline (WorkManager, stockage privé de l'app)
-- 🎨 Thème clair/sombre, accent turquoise
-- ⚡ Pensé pour rester fluide sur du matériel limité (LazyColumn, pas de dynamic color,
-  cache Coil, pas de recompositions inutiles)
-
-## 🏗️ Architecture
+Appli de musique en streaming **gratuite, sans pub, sans clé API**, via YouTube Music.
+Un seul cœur en **Rust** partagé entre le **PC** et **Android**.
 
 ```
-app/src/main/java/com/satanas1275/neobelieve/
-├── data/
-│   ├── model/        Track, QueueSource
-│   ├── extractor/     MusicExtractor (NewPipeExtractor) + OkHttpDownloader
-│   ├── local/         Room (downloads, historique)
-│   └── repository/    MusicRepository (point d'entrée unique pour l'UI)
-├── playback/          PlaybackService (MediaSessionService) + PlayerController
-├── download/          DownloadTrackWorker (WorkManager)
-└── ui/                MainViewModel + écrans Compose (search / player / library)
+core/      Rust pur : recherche, flux audio, radio (file auto), paroles, offline, bibliothèque
+pc/        Appli PC : egui + rodio (lecture AAC/m4a via symphonia)
+ffi/       Bindings UniFFI -> Kotlin (cdylib pour Android)
+android/   Appli Android : Jetpack Compose + Media3 (ExoPlayer, MediaSession, notif de lecture)
 ```
 
-## ⚠️ À tester / affiner sur device
+## Fonctionnalités
 
-- Les content filters YouTube Music de NewPipeExtractor (`music_songs`) peuvent bouger
-  d'une version à l'autre de la lib — à vérifier au premier build réel.
-- La résolution de flux audio pour toute la queue n'est faite que sur les 5 premiers
-  titres au lancement (pour ne pas bloquer le `play`) — à améliorer avec une résolution
-  à la volée quand on approche de la fin de la queue chargée.
-- Icône de lancement = placeholder turquoise, à remplacer par un vrai logo.
+- Recherche de titres YT Music, lecture en streaming (aucun fichier local requis)
+- File de lecture automatique façon YT Music (radio du dernier titre quand il reste < 3 titres)
+- « Lire ensuite », favoris, récemment écoutés, téléchargement pour l'écoute offline
+- Paroles quand YT Music en fournit
+- Normalisation de volume (PC)
+- Thème clair et sombre, couleurs turquoise
+- Android : service de lecture en arrière-plan, notif média, boutons casque / écran de verrouillage
 
-## 🚧 Roadmap
+À venir : compte rocknite-studio, remote, bouton de partage, API simple pour les autres apps,
+capsule Live Update Android 16.
 
-- [x] v1 Android : recherche, lecture, radio auto, download offline
-- [ ] Backend Rust (comptes rocknite-studio, sync remote)
-- [ ] Client PC (Rust)
-- [ ] Bouton "partager" (lien profond `neobelieve://track/...`)
+## Lancer le PC
 
-## 📜 Licence
+```bash
+# Linux : sudo apt install libasound2-dev pkg-config
+cargo run --release -p neobelieve-pc
+```
 
-CC BY-NC-SA 4.0 — voir [LICENSE.md](LICENSE.md). Pas de revente, attribution obligatoire.
+## Compiler Android
 
-## 🚀 Ouvrir le projet
+Pré-requis : Android Studio (SDK + NDK), `rustup target add aarch64-linux-android armv7-linux-androideabi`,
+`cargo install cargo-ndk`, variable `ANDROID_NDK_HOME`.
 
-Le wrapper Gradle n'est pas commit (jar binaire). Ouvre simplement le dossier dans
-**Android Studio** (Ladybug ou plus récent) : il proposera de générer le wrapper
-et de synchroniser automatiquement au premier lancement.
+```bash
+./scripts/build-android.sh   # .so Rust + bindings Kotlin (générés dans android/app/src/main/java/uniffi)
+# puis ouvrir android/ dans Android Studio et lancer
+```
 
-## 🖤 Auteur
+## Comment ça marche
 
-Développé par **Satanas1275**.
+Il n'y a pas d'API officielle YT Music : le cœur utilise l'API interne (InnerTube) via la crate
+[`rustypipe`](https://crates.io/crates/rustypipe), qui gère aussi le déchiffrement des signatures.
+Sur Android, les titres de la file sont des `MediaItem` d'URI `neo:<id>` ; ExoPlayer demande au cœur
+Rust l'URL fraîche (ou le fichier offline) au moment de la lecture, donc les URLs expirées ne posent pas problème.
+
+> ⚠️ Ça va à l'encontre des CGU de YouTube. Projet perso / éducatif ; YouTube change souvent ses
+> internes, donc `cargo update -p rustypipe` régulièrement en cas de casse.
+
+## État
+
+Le cœur Rust, l'appli PC et les bindings compilent ; les tests de la file passent.
+L'appli Android et le réseau réel YT Music n'ont pas encore été testés sur appareil.
+
+## Licence
+
+CC BY-NC-SA 4.0 — voir [LICENSE.md](LICENSE.md).

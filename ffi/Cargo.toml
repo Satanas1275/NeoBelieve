@@ -1,0 +1,23 @@
+[package]
+name = "neobelieve-ffi"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "neobelieve_ffi"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[dependencies]
+neobelieve-core = { path = "../core" }
+uniffi = { version = "0.33", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+thiserror = "2"
+reqwest = { version = "0.12", default-features = false }

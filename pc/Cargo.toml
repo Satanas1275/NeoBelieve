@@ -1,0 +1,16 @@
+[package]
+name = "neobelieve-pc"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "neobelieve"
+path = "src/main.rs"
+
+[dependencies]
+neobelieve-core = { path = "../core" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
+eframe = "0.38"
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp4"] }
+dirs = "7"
+reqwest = { version = "0.12", default-features = false }
