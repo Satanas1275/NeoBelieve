@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustypipe::{client::RustyPipe, model::AudioFormat};
+use rustypipe::{
+    client::{ClientType, RustyPipe},
+    model::AudioFormat,
+};
 
 use crate::{
     error::{Error, Result},
@@ -16,6 +19,7 @@ use crate::{
 pub struct Music {
     rp: RustyPipe,
     cache: Mutex<HashMap<(String, AudioPref), (Stream, Instant)>>,
+    http: reqwest::Client,
 }
 
 impl Music {
@@ -23,10 +27,13 @@ impl Music {
     pub fn new(storage_dir: Option<PathBuf>) -> Result<Self> {
         let b = RustyPipe::builder();
         let b = match storage_dir {
-            Some(d) => b.storage_dir(d),
+            Some(d) => {
+                let _ = std::fs::create_dir_all(&d); // sinon RustyPipe ne peut pas écrire son cache
+                b.storage_dir(d)
+            }
             None => b.no_storage(),
         };
-        Ok(Self { rp: b.build()?, cache: Mutex::new(HashMap::new()) })
+        Ok(Self { rp: b.build()?, cache: Mutex::new(HashMap::new()), http: crate::download::http_client()? })
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Track>> {
@@ -49,7 +56,8 @@ impl Music {
         }
     }
 
-    /// URL audio directe, mise en cache jusqu'à expiration (les URLs YouTube durent ~6 h).
+    /// URL audio directe, vérifiée (requête de 2 octets) et mise en cache jusqu'à expiration.
+    /// Si YouTube refuse l'URL d'un client (403, PO token exigé…), on essaie le client suivant.
     pub async fn stream(&self, video_id: &str, pref: AudioPref) -> Result<Stream> {
         let key = (video_id.to_owned(), pref);
         if let Some((s, until)) = self.cache.lock().unwrap().get(&key) {
@@ -58,8 +66,35 @@ impl Music {
             }
         }
 
+        let mut last: Option<Error> = None;
+        let order: Vec<ClientType> = self.rp.query().player_client_order().to_vec();
+        for ct in order {
+            let stream = match self.stream_from(video_id, pref, ct).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!("client {ct:?} : {e}");
+                    last = Some(e);
+                    continue;
+                }
+            };
+            match crate::download::get_range(&self.http, &stream, 0, 1).await {
+                Ok(_) => {
+                    let ttl = Duration::from_secs(u64::from(stream.expires_in_secs).saturating_sub(120));
+                    self.cache.lock().unwrap().insert(key, (stream.clone(), Instant::now() + ttl));
+                    return Ok(stream);
+                }
+                Err(e) => {
+                    tracing::warn!("flux {ct:?} refusé ({e}), client suivant");
+                    last = Some(e);
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| Error::Yt("aucun client YouTube disponible".into())))
+    }
+
+    async fn stream_from(&self, video_id: &str, pref: AudioPref, ct: ClientType) -> Result<Stream> {
         let q = self.rp.query();
-        let player = q.player(video_id).await?;
+        let player = q.player_from_client(video_id, ct).await?;
         let user_agent = q.user_agent(player.client_type).into_owned();
         let expires = player.expires_in_seconds;
         let mut streams = player.audio_streams;
@@ -70,8 +105,7 @@ impl Music {
             .into_iter()
             .max_by_key(|s| s.bitrate)
             .ok_or_else(|| Error::Yt("aucun flux audio disponible".into()))?;
-
-        let stream = Stream {
+        Ok(Stream {
             is_m4a: best.format == AudioFormat::M4a,
             url: best.url,
             mime: best.mime,
@@ -80,9 +114,6 @@ impl Music {
             loudness_db: best.loudness_db,
             expires_in_secs: expires,
             user_agent,
-        };
-        let ttl = Duration::from_secs(u64::from(expires).saturating_sub(120));
-        self.cache.lock().unwrap().insert(key, (stream.clone(), Instant::now() + ttl));
-        Ok(stream)
+        })
     }
 }

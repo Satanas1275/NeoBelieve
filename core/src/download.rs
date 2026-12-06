@@ -13,7 +13,7 @@ pub fn http_client() -> Result<reqwest::Client> {
 }
 
 /// Les URLs googlevideo acceptent `&range=a-b` (robuste) ; sinon header Range classique.
-async fn get_range(c: &reqwest::Client, s: &Stream, from: u64, to: u64) -> Result<Vec<u8>> {
+pub(crate) async fn get_range(c: &reqwest::Client, s: &Stream, from: u64, to: u64) -> Result<Vec<u8>> {
     let mut url = reqwest::Url::parse(&s.url).map_err(|e| Error::Net(e.to_string()))?;
     let gvideo = url.host_str().map_or(false, |h| h.ends_with(".googlevideo.com"))
         && url.path().ends_with("/videoplayback");
